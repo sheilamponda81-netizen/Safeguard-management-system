@@ -525,7 +525,16 @@ describe.skipIf(!dbAvailable && !dbRequired)('Attendance method + coverage trust
     queryScalar(
       `SELECT attendance_process_import_batch('${batchId}', ARRAY['GATE1'], '2026-11-18T00:00:00Z'::timestamptz, '2026-11-18T18:00:00Z'::timestamptz, '2026-11-18'::date, '2026-11-18'::date, NULL, NULL, NULL, false)`
     );
-    expect(attendanceRow(employeeId, '2026-11-18').status).toBeNull();
+    // DIAGNOSTIC (temporary, for a CI-only failure under investigation):
+    // capture attendance_method as actually read AFTER processing, and
+    // the direct function result, so a failure here carries the real
+    // environment's values instead of just "expected null".
+    const diagMethod = queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`);
+    const diagCalc = queryRows(`SELECT status, calculation_basis FROM attendance_resolve_and_calculate('${employeeId}'::uuid, '2026-11-18'::date)`);
+    expect(
+      attendanceRow(employeeId, '2026-11-18').status,
+      `DIAGNOSTIC attendance_method=[${diagMethod}] direct_resolve_and_calculate=[${JSON.stringify(diagCalc)}]`
+    ).toBeNull();
   });
 
   it('a MANUAL employee with zero scans and otherwise-confirmed-complete coverage is NEVER automatically marked Absent -- the exact scenario the review flagged', () => {
@@ -539,7 +548,12 @@ describe.skipIf(!dbAvailable && !dbRequired)('Attendance method + coverage trust
     queryScalar(
       `SELECT attendance_process_import_batch('${batchId}', ARRAY['GATE1'], '2026-11-19T00:00:00Z'::timestamptz, '2026-11-19T18:30:00Z'::timestamptz, '2026-11-19'::date, '2026-11-19'::date, NULL, NULL, 'Device uptime log confirms continuous operation all day, zero scans is genuine', true)`
     );
-    expect(attendanceRow(employeeId, '2026-11-19').status).toBeNull();
+    const diagMethod = queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`);
+    const diagCalc = queryRows(`SELECT status, calculation_basis FROM attendance_resolve_and_calculate('${employeeId}'::uuid, '2026-11-19'::date)`);
+    expect(
+      attendanceRow(employeeId, '2026-11-19').status,
+      `DIAGNOSTIC attendance_method=[${diagMethod}] direct_resolve_and_calculate=[${JSON.stringify(diagCalc)}]`
+    ).toBeNull();
   });
 
   // ===== Sync points (instruction #1) =====
