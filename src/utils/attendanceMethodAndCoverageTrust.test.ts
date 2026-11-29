@@ -75,6 +75,13 @@ function mapEmployee(fixture: Fixture, employeeId: string, personNo: string): vo
   // attendance_employee_eligible_terminals is deliberately NOT exercised
   // here; that is its own, already-tested concern elsewhere.
   exec(`SELECT set_employee_hikcentral_terminals('${employeeId}', ARRAY['GATE1'])`);
+  // This fixture represents an employee an administrator has ALREADY
+  // mapped AND explicitly enabled for fingerprint attendance (the two
+  // real, separate admin actions -- 20261206000000's own header) --
+  // mirrors what set_fingerprint_attendance_enabled(ids, true) would
+  // have done, done directly since this helper already bypasses every
+  // other RPC the same way (direct INSERT above, direct terminal RPC).
+  exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
 }
 
 function insertRawEvent(fixture: Fixture, personNo: string, isoTime: string, accessPoint = 'GATE1'): void {
@@ -154,18 +161,60 @@ describe.skipIf(!dbAvailable && !dbRequired)('Attendance method + coverage trust
     expect(missing).not.toContain('hikcentral_mapping_missing');
   });
 
-  it('migration backfill marks an employee with a pre-existing active mapping as FINGERPRINT (simulated directly, since the real backfill already ran at schema-apply time)', () => {
-    // The real one-time backfill in the migration already ran once
-    // against this disposable database at schema-apply time, before any
-    // employee existed -- so this test re-runs the exact same backfill
-    // statement against a freshly mapped employee to prove the RULE is
-    // correct, not just that the migration executed historically.
-    const fixture = createFixture();
-    const employeeId = createEmployee(fixture, 'Already Mapped Legacy Employee');
-    mapEmployee(fixture, employeeId, `P${employeeId.slice(0, 8)}`);
-    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('MANUAL');
+  // ===== Corrected backfill rule (20261206000000) -- distinguishes
+  // INTENDED method (real evidence of fingerprint use) from CONFIGURATION
+  // READINESS (whether they're eligible right now). Each test re-runs
+  // BOTH the original 20261205000000 backfill (mapped -> FINGERPRINT)
+  // and 20261206000000's correction (reclassify back to MANUAL unless
+  // currently eligible OR has real automatic history) against a single,
+  // deliberately NOT-pre-enabled fixture, to prove the end-to-end rule
+  // without depending on mapEmployee's own enabled-by-default shortcut.
+  function runBothBackfills(employeeId: string): void {
     exec(`UPDATE employees e SET attendance_method = 'FINGERPRINT' WHERE e.attendance_method = 'MANUAL' AND EXISTS (SELECT 1 FROM hikcentral_person_mappings m WHERE m.tenant_id = e.tenant_id AND m.employee_id = e.id AND m.is_active) AND e.id = '${employeeId}'`);
+    exec(`UPDATE employees e SET attendance_method = 'MANUAL' WHERE e.attendance_method = 'FINGERPRINT' AND NOT EXISTS (SELECT 1 FROM attendance_employee_eligible_terminals(e.tenant_id, e.id)) AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.employee_id = e.id AND a.source = 'automatic') AND e.id = '${employeeId}'`);
+  }
+
+  it('backfill: a mapped employee who is currently eligible (own terminal) is classified FINGERPRINT', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Currently Eligible Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${fixture.tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+    exec(`SELECT set_employee_hikcentral_terminals('${employeeId}', ARRAY['GATE1'])`);
+    runBothBackfills(employeeId);
     expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('FINGERPRINT');
+  });
+
+  it('backfill: a mapped, currently-ineligible employee WITH historical automatic attendance is preserved as FINGERPRINT (the 41-employee case)', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Disabled With History Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active, fingerprint_attendance_enabled) VALUES ('${fixture.tenantId}', '${personNo}', '${employeeId}', 'manual', true, false)`);
+    exec(`INSERT INTO attendance (tenant_id, employee_id, date, status, source) VALUES ('${fixture.tenantId}', '${employeeId}', '2026-10-01', 'P', 'automatic')`);
+    runBothBackfills(employeeId);
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('FINGERPRINT');
+  });
+
+  it('backfill: a mapped, currently-ineligible employee with NO historical automatic attendance is corrected to MANUAL (the 21-employee ambiguous case)', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Ambiguous Never-Used Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active, fingerprint_attendance_enabled) VALUES ('${fixture.tenantId}', '${personNo}', '${employeeId}', 'manual', true, false)`);
+    runBothBackfills(employeeId);
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('MANUAL');
+  });
+
+  it('report: the ambiguous (corrected-to-MANUAL-but-mapped) employee is flagged is_ambiguous=true, distinct from an ordinary MANUAL employee', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Ambiguous Report Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active, fingerprint_attendance_enabled) VALUES ('${fixture.tenantId}', '${personNo}', '${employeeId}', 'manual', true, false)`);
+    runBothBackfills(employeeId);
+    const row = queryScalar(`SELECT is_ambiguous FROM attendance_fingerprint_configuration_report() WHERE employee_id = '${employeeId}'`);
+    expect(row).toBe('t');
+
+    const ordinaryManual = createEmployee(fixture, 'Ordinary Manual Employee');
+    const ordinaryRow = queryScalar(`SELECT is_ambiguous FROM attendance_fingerprint_configuration_report() WHERE employee_id = '${ordinaryManual}'`);
+    expect(ordinaryRow).toBe('f');
   });
 
   // ===== Coverage trust =====
@@ -454,5 +503,102 @@ describe.skipIf(!dbAvailable && !dbRequired)('Attendance method + coverage trust
     );
     expect(preview[0][0]).toBe('skip_manual_protected');
     expect(attendanceRow(employeeId, '2026-11-16').status).toBe('LV');
+  });
+
+  // ===== Engine gate (20261206000000, instruction #2/#4) =====
+  it('a MANUAL employee with a fully configured, fully eligible, otherwise-confirmed-complete fingerprint setup is NEVER automatically processed -- not Present, not Absent', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Manual Despite Full Config Employee', { workstation: 'TESTSITE18' });
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    // Full fingerprint config present (mapping, terminal, two valid
+    // scans that would otherwise resolve Present) -- but mapEmployee
+    // sets attendance_method=FINGERPRINT, so explicitly revert it to
+    // MANUAL afterward to simulate an administrator's deliberate
+    // decision that this specific employee stays manual despite the
+    // leftover configuration.
+    mapEmployee(fixture, employeeId, personNo);
+    exec(`UPDATE employees SET attendance_method = 'MANUAL' WHERE id = '${employeeId}'`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
+    insertRawEvent(fixture, personNo, '2026-11-18T04:30:00Z');
+    insertRawEvent(fixture, personNo, '2026-11-18T17:00:00Z');
+    const batchId = createBatch(fixture);
+    queryScalar(
+      `SELECT attendance_process_import_batch('${batchId}', ARRAY['GATE1'], '2026-11-18T00:00:00Z'::timestamptz, '2026-11-18T18:00:00Z'::timestamptz, '2026-11-18'::date, '2026-11-18'::date, NULL, NULL, NULL, false)`
+    );
+    expect(attendanceRow(employeeId, '2026-11-18').status).toBeNull();
+  });
+
+  it('a MANUAL employee with zero scans and otherwise-confirmed-complete coverage is NEVER automatically marked Absent -- the exact scenario the review flagged', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Manual Zero Scan Employee', { workstation: 'TESTSITE19' });
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    mapEmployee(fixture, employeeId, personNo);
+    exec(`UPDATE employees SET attendance_method = 'MANUAL' WHERE id = '${employeeId}'`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
+    const batchId = createBatch(fixture);
+    queryScalar(
+      `SELECT attendance_process_import_batch('${batchId}', ARRAY['GATE1'], '2026-11-19T00:00:00Z'::timestamptz, '2026-11-19T18:30:00Z'::timestamptz, '2026-11-19'::date, '2026-11-19'::date, NULL, NULL, 'Device uptime log confirms continuous operation all day, zero scans is genuine', true)`
+    );
+    expect(attendanceRow(employeeId, '2026-11-19').status).toBeNull();
+  });
+
+  // ===== Sync points (instruction #1) =====
+  it('set_fingerprint_attendance_enabled(ids, true) syncs attendance_method to FINGERPRINT for a MANUAL-but-mapped employee', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Sync On Enable Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active, fingerprint_attendance_enabled) VALUES ('${fixture.tenantId}', '${personNo}', '${employeeId}', 'manual', true, false)`);
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('MANUAL');
+    exec(`SELECT set_fingerprint_attendance_enabled(ARRAY['${employeeId}']::uuid[], true)`);
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('FINGERPRINT');
+  });
+
+  it('set_fingerprint_attendance_enabled(ids, false) does NOT revert attendance_method back to MANUAL', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'No Revert On Disable Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    mapEmployee(fixture, employeeId, personNo);
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('FINGERPRINT');
+    exec(`SELECT set_fingerprint_attendance_enabled(ARRAY['${employeeId}']::uuid[], false)`);
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('FINGERPRINT');
+  });
+
+  it('confirming a brand-new HikCentral person mapping does NOT, by itself, activate FINGERPRINT attendance -- identity and automation authorization stay separate (instruction #1)', () => {
+    const fixture = createFixture();
+    const employeeId = createEmployee(fixture, 'Confirm Mapping Only Employee');
+    const personNo = `P${employeeId.slice(0, 8)}`;
+    insertRawEvent(fixture, personNo, '2026-11-20T04:30:00Z');
+    exec(`SELECT confirm_hikcentral_person_mappings('[{"hikcentral_person_no": "${personNo}", "employee_id": "${employeeId}", "match_method": "manual"}]'::jsonb)`);
+    const mapped = queryScalar(`SELECT count(*) FROM hikcentral_person_mappings WHERE employee_id = '${employeeId}' AND is_active`);
+    expect(mapped).toBe('1');
+    expect(queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`)).toBe('MANUAL');
+  });
+
+  // ===== Report permission fix (instruction #9) =====
+  it('a functional-role caller with ONLY attendance.map_hikcentral_persons (no attendance.view) is rejected before the fix, authorized after -- matching the Person Mapping page\'s own gate', () => {
+    const tenantId = randomUUID();
+    const callerId = randomUUID();
+    const roleName = `mapper_role_${tenantId.slice(0, 8)}`;
+    exec(`INSERT INTO tenants (id, name, code) VALUES ('${tenantId}', 'Permission Test Tenant', 'PTT-${tenantId.slice(0, 8)}')`);
+    exec(`INSERT INTO auth.users (id) VALUES ('${callerId}')`);
+    // A functional role (role_level NULL, not a legacy numeric role, not
+    // super admin) holding ONLY attendance.map_hikcentral_persons.
+    exec(`INSERT INTO profiles (id, tenant_id, is_super_admin, is_active, role, role_level) VALUES ('${callerId}', '${tenantId}', false, true, '${roleName}', NULL)`);
+    exec(`INSERT INTO role_permissions (role, permission) VALUES ('${roleName}', 'attendance.map_hikcentral_persons')`);
+    exec(`SELECT set_caller('${callerId}')`);
+    const count = queryScalar(`SELECT count(*) FROM attendance_fingerprint_configuration_report()`);
+    expect(count).toBe('0'); // succeeds (authorized), simply sees no employees outside its own tenant/scope here
+  });
+
+  it('a functional-role caller with NEITHER permission is still rejected (the gate is real, not wide open)', () => {
+    const tenantId = randomUUID();
+    const callerId = randomUUID();
+    const roleName = `no_perm_role_${tenantId.slice(0, 8)}`;
+    exec(`INSERT INTO tenants (id, name, code) VALUES ('${tenantId}', 'No Permission Test Tenant', 'NPT-${tenantId.slice(0, 8)}')`);
+    exec(`INSERT INTO auth.users (id) VALUES ('${callerId}')`);
+    exec(`INSERT INTO profiles (id, tenant_id, is_super_admin, is_active, role, role_level) VALUES ('${callerId}', '${tenantId}', false, true, '${roleName}', NULL)`);
+    exec(`SELECT set_caller('${callerId}')`);
+    const result = execExpectError(`SELECT attendance_fingerprint_configuration_report()`);
+    expect(result).toContain('Not authorized');
   });
 });

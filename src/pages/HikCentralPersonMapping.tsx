@@ -7,13 +7,14 @@
 // action. This page never creates attendance, never touches payroll/
 // payments/deductions/employees, and anonymous events are shown only as
 // an informational count -- they can never enter this workflow.
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  Fingerprint, UserCheck, AlertTriangle, Search, CheckCircle2, AlertCircle, Users as UsersIcon, RefreshCw,
+  Fingerprint, UserCheck, AlertTriangle, Search, CheckCircle2, AlertCircle, Users as UsersIcon, RefreshCw, ChevronDown, ChevronRight, FileDown,
 } from '../utils/icons';
 import { Card, Button, Badge, PageHeader, EmptyState, Table, THead, TBody, TR, TH, TD, Modal, Tabs, Input, StatCard } from '../components/ui';
 import { hasPermission, PERMISSIONS } from '../utils/permissions';
 import { showNotification } from '../utils/clickHandlers';
+import { toCsvRow } from '../utils/csvExport';
 import {
   profileHikCentralIdentities, classifyHikCentralIdentities, mappedIdentityHasNameDrift,
   ClassifiedIdentity, EmployeeLite, HikCentralIdentityProfile,
@@ -22,6 +23,7 @@ import {
   fetchIdentifiedRawEvents, fetchAnonymousEventCount, fetchActiveNonDeletedEmployees,
   fetchAllEmployeesById, fetchActiveHikCentralPersonMappings, fetchProfileFullNamesById,
   confirmHikCentralPersonMappings, MappingConfirmationInput,
+  fetchFingerprintConfigurationByEmployee, FingerprintConfigurationRow,
 } from '../utils/hikcentralPersonMappingService';
 import {
   fetchEmployeeTerminalAssignments, setEmployeeHikCentralTerminals,
@@ -62,6 +64,126 @@ function identityMatchesSearch(identity: ClassifiedIdentity, query: string): boo
   return false;
 }
 
+const MISSING_CONFIGURATION_LABELS: Record<string, string> = {
+  hikcentral_mapping_missing: 'HikCentral mapping missing',
+  fingerprint_attendance_disabled: 'Fingerprint attendance disabled',
+  terminal_or_access_point_missing: 'Terminal/access point missing',
+  shift_pattern_missing: 'Shift pattern missing',
+  off_day_pattern_missing: 'Off-day pattern missing',
+};
+
+// Instruction #3: everything beyond "method, readiness, action needed"
+// for one mapped employee -- the HikCentral identity itself, match
+// provenance, terminal eligibility detail, shift/off-day configuration,
+// and the advanced per-employee override actions -- lives here instead
+// of as extra Mapped-tab table columns. Expanded on demand only.
+function MappedEmployeeDetailsPanel({
+  identity, config, terminalStatus, assignedTerminals, rowNetwork, confirmerName, canMap, onOverrideTerminal, onChangeMapping,
+}: {
+  identity: ClassifiedIdentity;
+  config: FingerprintConfigurationRow | undefined;
+  terminalStatus: MappedEmployeeTerminalStatus | undefined;
+  assignedTerminals: string[];
+  rowNetwork: string | undefined;
+  confirmerName: string;
+  canMap: boolean;
+  onOverrideTerminal: () => void;
+  onChangeMapping: () => void;
+}) {
+  const driftWarning = mappedIdentityHasNameDrift(identity.profile);
+  const missing = config?.missingConfiguration || [];
+  return (
+    <div className="py-3 space-y-3 text-sm">
+      {config?.isAmbiguous && (
+        <div className="rounded-lg border border-orange-200 bg-orange-50 p-3">
+          <p className="text-xs text-orange-800">
+            <AlertTriangle size={12} className="inline mr-1" />
+            This employee has a HikCentral mapping but no resolvable terminal eligibility and no history of automatic attendance, so the migration preserved the existing MANUAL setting rather than guess. If fingerprint attendance was always intended here, use "Enable fingerprint attendance" above once the needed terminal/network/shift configuration below is in place.
+          </p>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">HikCentral Identity</p>
+          <p className="text-slate-700">
+            {displayName(identity.profile)}
+            {driftWarning && (
+              <Badge color="red" className="ml-2">
+                <AlertTriangle size={11} className="inline mr-1" /> Name conflict since mapped
+              </Badge>
+            )}
+          </p>
+          <p className="text-xs text-slate-500 font-mono mt-0.5">Person No. {identity.profile.hikcentralPersonNo}</p>
+          <p className="text-xs text-slate-500 mt-1">
+            Match method: <Badge color="gray">{identity.activeMapping!.matchMethod}</Badge>
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Confirmed: {identity.activeMapping!.confirmedAt ? new Date(identity.activeMapping!.confirmedAt as string).toLocaleDateString() : '—'} by {confirmerName}
+          </p>
+        </div>
+
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">Terminal Eligibility</p>
+          {terminalStatus?.provenance === 'fingerprint_not_enabled' ? (
+            <p className="text-xs text-slate-500">This employee's site has a shared terminal configuration, but automatic fingerprint attendance has not been explicitly enabled for them yet.</p>
+          ) : terminalStatus?.provenance === 'employee_assigned' || terminalStatus?.provenance === 'network_shared' || terminalStatus?.provenance === 'site_shared' ? (
+            <div className="space-y-1">
+              <p className="text-xs text-emerald-700">
+                {terminalStatus.provenance === 'network_shared'
+                  ? `Fingerprint active · ${rowNetwork || 'shared network'}`
+                  : 'Fingerprint identity confirmed. Safeguard automatically recognizes eligible HikCentral terminals.'}
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {(terminalStatus.accessPoints.length > 0 ? terminalStatus.accessPoints : assignedTerminals).map((ap) => (
+                  <Badge key={ap} color={terminalStatus.provenance === 'employee_assigned' ? 'blue' : terminalStatus.provenance === 'network_shared' ? 'purple' : 'teal'}>{ap}</Badge>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {terminalStatus.provenance === 'employee_assigned'
+                  ? 'Individually assigned -- always takes precedence over any shared network or site setting'
+                  : terminalStatus.provenance === 'network_shared'
+                    ? `Shared network configuration (${rowNetwork || 'network'}) -- see Advanced for terminal details`
+                    : 'Shared site configuration'}
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">Fingerprint identity mapped. Waiting for confirmed terminal coverage.</p>
+          )}
+        </div>
+
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">Shift / Off-Day Configuration</p>
+          <p className="text-xs text-slate-600">Shift pattern: {config?.hasActiveShiftPattern ? <Badge color="green">Configured</Badge> : <Badge color="gray">Missing</Badge>}</p>
+          <p className="text-xs text-slate-600 mt-1">Off-day pattern: {config?.hasActiveOffDayPattern ? <Badge color="green">Configured</Badge> : <Badge color="gray">Missing</Badge>}</p>
+        </div>
+
+        <div>
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1">Missing Configuration</p>
+          {missing.length === 0 ? (
+            <p className="text-xs text-emerald-600">{config?.attendanceMethod === 'FINGERPRINT' ? 'Fully configured' : 'Not applicable while MANUAL'}</p>
+          ) : (
+            <div className="flex flex-wrap gap-1">
+              {missing.map((m) => <Badge key={m} color="red">{MISSING_CONFIGURATION_LABELS[m] || m}</Badge>)}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {canMap && (
+        <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+          <Button variant="ghost" size="sm" onClick={onOverrideTerminal} title="Override this employee's eligible terminal(s) individually -- only needed when the shared site configuration does not apply to them.">
+            Individual terminal override
+          </Button>
+          <Button variant="outline" size="sm" onClick={onChangeMapping}>
+            Change mapping
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function HikCentralPersonMappingPage() {
   const [canMap, setCanMap] = useState(false);
   const [permissionsLoaded, setPermissionsLoaded] = useState(false);
@@ -93,6 +215,28 @@ export default function HikCentralPersonMappingPage() {
   // "configured" when eligibility is actually unresolved.
   const [terminalStatusByEmployee, setTerminalStatusByEmployee] = useState<Map<string, MappedEmployeeTerminalStatus>>(new Map());
   const [enablingEmployeeIds, setEnablingEmployeeIds] = useState<Set<string>>(new Set());
+
+  // Instruction #3 (admin feedback): the Mapped tab no longer spells out
+  // match method / confirmed-by / terminal provenance / shift coverage
+  // as separate table columns -- each mapped row stays concise (method,
+  // readiness, action needed) and this detail moves into a per-employee
+  // expandable panel instead. configByEmployee is the same read-only
+  // attendance_fingerprint_configuration_report() data the former
+  // standalone "Fingerprint Configuration" report page showed (now
+  // retired in favor of this panel, per the "avoid unnecessary new
+  // pages" direction) -- covers every active employee, not only ones
+  // with a HikCentral mapping, so is_ambiguous/missing_configuration is
+  // always available here, never re-derived client-side.
+  const [configByEmployee, setConfigByEmployee] = useState<Map<string, FingerprintConfigurationRow>>(new Map());
+  const [expandedEmployeeIds, setExpandedEmployeeIds] = useState<Set<string>>(new Set());
+  const toggleExpanded = useCallback((employeeId: string) => {
+    setExpandedEmployeeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(employeeId)) next.delete(employeeId);
+      else next.add(employeeId);
+      return next;
+    });
+  }, []);
   // A separate, minimal site-level configuration modal -- same shape
   // as the per-employee one, but keyed by site (employees.workstation)
   // instead of one identity. Configuring a site once covers every
@@ -149,7 +293,7 @@ export default function HikCentralPersonMappingPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [rows, anonCount, active, allById, mappings, terminals, terminalStatus, siteConfigsResult, networkConfigsResult, siteNetworkMembershipsResult] = await Promise.all([
+      const [rows, anonCount, active, allById, mappings, terminals, terminalStatus, siteConfigsResult, networkConfigsResult, siteNetworkMembershipsResult, configReport] = await Promise.all([
         fetchIdentifiedRawEvents(),
         fetchAnonymousEventCount(),
         fetchActiveNonDeletedEmployees(),
@@ -160,6 +304,7 @@ export default function HikCentralPersonMappingPage() {
         fetchSiteHikCentralTerminalConfigs().catch(() => new Map<string, string[]>()),
         fetchTerminalNetworkConfigs().catch(() => new Map<string, string[]>()),
         fetchSiteNetworkMemberships().catch(() => new Map<string, string>()),
+        fetchFingerprintConfigurationByEmployee().catch(() => new Map<string, FingerprintConfigurationRow>()),
       ]);
       const profiles = profileHikCentralIdentities(rows);
       const classified = classifyHikCentralIdentities(profiles, active, mappings);
@@ -172,6 +317,7 @@ export default function HikCentralPersonMappingPage() {
       setSiteConfigs(siteConfigsResult);
       setNetworkConfigs(networkConfigsResult);
       setSiteNetworkMemberships(siteNetworkMembershipsResult);
+      setConfigByEmployee(configReport);
 
       const confirmerIds = mappings.map((m) => m.confirmedBy).filter((id): id is string => !!id);
       setConfirmerNamesById(await fetchProfileFullNamesById(confirmerIds));
@@ -665,6 +811,41 @@ export default function HikCentralPersonMappingPage() {
     }
   }, [loadData]);
 
+  // Preserves the former standalone "Fingerprint Configuration" report
+  // page's one write-free capability (CSV export) directly from the
+  // Mapped tab -- covers every active employee (not only ones currently
+  // shown here), same scope/columns as that retired page, read-only.
+  const exportMappedConfigurationCsv = useCallback(() => {
+    const header = toCsvRow([
+      'Employee Number', 'Full Name', 'Company', 'Workstation', 'Attendance Method',
+      'HikCentral Mapping', 'Fingerprint Attendance Enabled', 'Terminal/Access Point',
+      'Shift Pattern', 'Off-Day Pattern', 'Needs Review', 'Missing Configuration',
+    ]);
+    const lines = Array.from(configByEmployee.values()).map((r) => toCsvRow([
+      r.employeeNumber,
+      r.fullName,
+      r.company || '',
+      r.workstation || '',
+      r.attendanceMethod,
+      r.hasActiveMapping ? 'Yes' : 'No',
+      r.attendanceMethod === 'FINGERPRINT' ? (r.fingerprintAttendanceEnabled ? 'Yes' : 'No') : 'N/A',
+      r.hasTerminalAssignment ? (r.assignedTerminalProvenance || 'Yes') : 'No',
+      r.hasActiveShiftPattern ? 'Yes' : 'No',
+      r.hasActiveOffDayPattern ? 'Yes' : 'No',
+      r.isAmbiguous ? 'Yes' : 'No',
+      r.missingConfiguration.map((m) => MISSING_CONFIGURATION_LABELS[m] || m).join('; '),
+    ]));
+    const csv = [header, ...lines].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fingerprint_configuration_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showNotification('Fingerprint configuration exported.', 'success');
+  }, [configByEmployee]);
+
   const pickerResults = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
     const pool = q === '' ? activeEmployees : activeEmployees.filter(
@@ -1022,102 +1203,116 @@ export default function HikCentralPersonMappingPage() {
         ) : filteredMapped.length === 0 ? (
           <EmptyState icon={Search} title="No matching results" description={`No mapped employees match "${searchInput.trim()}". Try a different name, employee number, or Person No.`} />
         ) : (
+          <>
+          <div className="flex items-center justify-end mb-2">
+            <Button variant="outline" size="sm" onClick={exportMappedConfigurationCsv}>
+              <FileDown size={14} /> Export Fingerprint Configuration (CSV)
+            </Button>
+          </div>
           <Table>
             <THead>
               <TR hover={false}>
-                <TH>Person No.</TH>
-                <TH>HikCentral Name</TH>
-                <TH>Mapped Employee</TH>
-                <TH>Employee #</TH>
-                <TH>Match Method</TH>
-                <TH>Confirmed</TH>
-                <TH>Confirmed By</TH>
-                <TH>HikCentral Terminal(s)</TH>
-                {canMap && <TH>Action</TH>}
+                <TH>{null}</TH>
+                <TH>Employee</TH>
+                <TH>Attendance Method</TH>
+                <TH>Readiness</TH>
+                <TH>Action Needed</TH>
               </TR>
             </THead>
             <TBody>
               {filteredMapped.map((i) => {
-                const driftWarning = mappedIdentityHasNameDrift(i.profile);
                 const employeeId = i.activeMapping!.employeeId;
-                const assignedTerminals = terminalAssignments.get(employeeId) || [];
                 const terminalStatus = terminalStatusByEmployee.get(employeeId);
-                const rowWorkstation = employeesById.get(employeeId)?.workstation?.trim();
-                const rowNetwork = rowWorkstation ? siteNetworkMemberships.get(normalizeSiteKey(rowWorkstation)) : undefined;
+                const config = configByEmployee.get(employeeId);
+                const method = config?.attendanceMethod || 'MANUAL';
+                const isAmbiguous = !!config?.isAmbiguous;
+                const expanded = expandedEmployeeIds.has(employeeId);
+
+                let readinessLabel: string;
+                let readinessColor: 'green' | 'gold' | 'orange' | 'purple' | 'gray';
+                let actionNode: React.ReactNode = '—';
+                if (method === 'MANUAL') {
+                  readinessLabel = isAmbiguous ? 'Needs review' : 'Not applicable';
+                  readinessColor = isAmbiguous ? 'orange' : 'gray';
+                  if (canMap) {
+                    actionNode = (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleEnableFingerprintAttendance([employeeId])}
+                        disabled={enablingEmployeeIds.has(employeeId)}
+                      >
+                        {enablingEmployeeIds.has(employeeId) ? 'Enabling...' : 'Enable fingerprint attendance'}
+                      </Button>
+                    );
+                  }
+                } else if (terminalStatus?.provenance === 'fingerprint_not_enabled') {
+                  readinessLabel = 'Needs activation';
+                  readinessColor = 'purple';
+                  if (canMap) {
+                    actionNode = (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleEnableFingerprintAttendance([employeeId])}
+                        disabled={enablingEmployeeIds.has(employeeId)}
+                      >
+                        {enablingEmployeeIds.has(employeeId) ? 'Enabling...' : 'Enable fingerprint attendance'}
+                      </Button>
+                    );
+                  }
+                } else if (terminalStatus?.provenance === 'employee_assigned' || terminalStatus?.provenance === 'network_shared' || terminalStatus?.provenance === 'site_shared') {
+                  readinessLabel = 'Ready';
+                  readinessColor = 'green';
+                  actionNode = 'No action needed';
+                } else {
+                  readinessLabel = 'Needs setup';
+                  readinessColor = 'orange';
+                  actionNode = <span className="text-slate-500">See details</span>;
+                }
+
                 return (
-                  <TR key={i.profile.hikcentralPersonNo}>
-                    <TD className="font-mono">{i.profile.hikcentralPersonNo}</TD>
-                    <TD>
-                      {displayName(i.profile)}
-                      {driftWarning && (
-                        <Badge color="red" className="ml-2">
-                          <AlertTriangle size={11} className="inline mr-1" /> Name conflict since mapped
-                        </Badge>
-                      )}
-                    </TD>
-                    <TD className="font-medium text-slate-800">{employeesById.get(i.activeMapping!.employeeId)?.fullName || '(employee no longer visible)'}</TD>
-                    <TD>{employeesById.get(i.activeMapping!.employeeId)?.employeeNumber || '—'}</TD>
-                    <TD><Badge color="gray">{i.activeMapping!.matchMethod}</Badge></TD>
-                    <TD>{i.activeMapping!.confirmedAt ? new Date(i.activeMapping!.confirmedAt as string).toLocaleDateString() : '—'}</TD>
-                    <TD>{(i.activeMapping!.confirmedBy && confirmerNamesById.get(i.activeMapping!.confirmedBy)) || '—'}</TD>
-                    <TD>
-                      {terminalStatus?.provenance === 'fingerprint_not_enabled' ? (
-                        <div className="space-y-1 max-w-xs">
-                          <Badge color="purple">Fingerprint not enabled</Badge>
-                          <p className="text-xs text-slate-500">This employee's site has a shared terminal configuration, but automatic fingerprint attendance has not been explicitly enabled for them yet.</p>
-                          {canMap && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleEnableFingerprintAttendance([employeeId])}
-                              disabled={enablingEmployeeIds.has(employeeId)}
-                            >
-                              {enablingEmployeeIds.has(employeeId) ? 'Enabling...' : 'Enable fingerprint attendance'}
-                            </Button>
-                          )}
-                        </div>
-                      ) : terminalStatus?.provenance === 'employee_assigned' || terminalStatus?.provenance === 'network_shared' || terminalStatus?.provenance === 'site_shared' ? (
-                        <div className="space-y-1 max-w-xs">
-                          <p className="text-xs text-emerald-700">
-                            {terminalStatus.provenance === 'network_shared'
-                              ? `Fingerprint active · ${rowNetwork || 'shared network'}`
-                              : 'Fingerprint identity confirmed. Safeguard automatically recognizes eligible HikCentral terminals.'}
-                          </p>
-                          <div className="flex flex-wrap gap-1">
-                            {(terminalStatus.accessPoints.length > 0 ? terminalStatus.accessPoints : assignedTerminals).map((ap) => (
-                              <Badge key={ap} color={terminalStatus.provenance === 'employee_assigned' ? 'blue' : terminalStatus.provenance === 'network_shared' ? 'purple' : 'teal'}>{ap}</Badge>
-                            ))}
-                          </div>
-                          <p className="text-[11px] text-slate-400">
-                            {terminalStatus.provenance === 'employee_assigned'
-                              ? 'Individually assigned -- always takes precedence over any shared network or site setting'
-                              : terminalStatus.provenance === 'network_shared'
-                                ? `Shared network configuration (${rowNetwork || 'network'}) -- see Advanced for terminal details`
-                                : 'Shared site configuration'}
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="space-y-1 max-w-xs">
-                          <Badge color="orange">Waiting on terminal coverage</Badge>
-                          <p className="text-xs text-slate-500">Fingerprint identity mapped. Waiting for confirmed terminal coverage.</p>
-                        </div>
-                      )}
-                    </TD>
-                    {canMap && (
-                      <TD className="space-x-2 whitespace-nowrap">
-                        <Button variant="ghost" size="sm" onClick={() => openTerminalModal(i)} title="Override this employee's eligible terminal(s) individually -- only needed when the shared site configuration does not apply to them.">
-                          Individual override
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={() => { setPickerFor(i.profile); setPickerIsRemap(true); setPickerQuery(''); }}>
-                          Change
-                        </Button>
+                  <React.Fragment key={i.profile.hikcentralPersonNo}>
+                    <TR onClick={() => toggleExpanded(employeeId)} className="cursor-pointer">
+                      <TD>{expanded ? <ChevronDown size={16} className="text-slate-400" /> : <ChevronRight size={16} className="text-slate-400" />}</TD>
+                      <TD>
+                        <div className="font-medium text-slate-800">{employeesById.get(employeeId)?.fullName || '(employee no longer visible)'}</div>
+                        <div className="text-xs text-slate-500">{employeesById.get(employeeId)?.employeeNumber || '—'}</div>
                       </TD>
+                      <TD>
+                        <Badge color={method === 'FINGERPRINT' ? 'gold' : 'gray'}>{method}</Badge>
+                        {isAmbiguous && <Badge color="orange" className="ml-2">Needs review</Badge>}
+                      </TD>
+                      <TD><Badge color={readinessColor}>{readinessLabel}</Badge></TD>
+                      <TD><div onClick={(e) => e.stopPropagation()}>{actionNode}</div></TD>
+                    </TR>
+                    {expanded && (
+                      <TR hover={false}>
+                        <TD>{null}</TD>
+                        <TD colSpan={4}>
+                          <MappedEmployeeDetailsPanel
+                            identity={i}
+                            config={config}
+                            terminalStatus={terminalStatus}
+                            assignedTerminals={terminalAssignments.get(employeeId) || []}
+                            rowNetwork={(() => {
+                              const ws = employeesById.get(employeeId)?.workstation?.trim();
+                              return ws ? siteNetworkMemberships.get(normalizeSiteKey(ws)) : undefined;
+                            })()}
+                            confirmerName={(i.activeMapping!.confirmedBy && confirmerNamesById.get(i.activeMapping!.confirmedBy)) || '—'}
+                            canMap={canMap}
+                            onOverrideTerminal={() => openTerminalModal(i)}
+                            onChangeMapping={() => { setPickerFor(i.profile); setPickerIsRemap(true); setPickerQuery(''); }}
+                          />
+                        </TD>
+                      </TR>
                     )}
-                  </TR>
+                  </React.Fragment>
                 );
               })}
             </TBody>
           </Table>
+          </>
           )}
         </>
       )}

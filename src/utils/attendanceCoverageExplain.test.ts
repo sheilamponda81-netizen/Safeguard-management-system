@@ -59,6 +59,12 @@ function createFixture(site = 'COVERAGE SITE'): Fixture {
   exec(`SELECT set_caller('${callerId}')`);
   exec(`INSERT INTO employees (id, tenant_id, employee_number, full_name, status, is_deleted, workstation) VALUES ('${employeeId}', '${tenantId}', 'E-${employeeId.slice(0, 8)}', 'Integration Test Employee', 'Active', false, '${site}')`);
   exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+  // This fixture represents an employee an administrator has already
+  // mapped AND explicitly enabled for fingerprint attendance (see
+  // 20261206000000_attendance_method_authoritative_engine_gate.sql) --
+  // set directly since this helper already bypasses every other RPC
+  // the same way.
+  exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
   return { tenantId, callerId, employeeId, personNo };
 }
 

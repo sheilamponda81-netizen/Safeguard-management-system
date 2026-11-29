@@ -192,6 +192,80 @@ export async function fetchProfileFullNamesById(ids: string[]): Promise<Map<stri
   return new Map((data || []).filter((r) => r.full_name).map((r) => [r.id as string, r.full_name as string]));
 }
 
+/**
+ * Per-employee attendance-method/readiness detail, from
+ * attendance_fingerprint_configuration_report() (see
+ * supabase/migrations/20261206000000_attendance_method_authoritative_
+ * engine_gate.sql PART 4). Folded into the Mapped tab's details panel
+ * instead of a separate report page -- same RPC, same read-only
+ * contract: this never writes a mapping, enables/disables
+ * fingerprint_attendance_enabled, or changes attendance_method.
+ */
+export interface FingerprintConfigurationRow {
+  employeeId: string;
+  employeeNumber: string;
+  fullName: string;
+  company: string | null;
+  workstation: string | null;
+  attendanceMethod: 'MANUAL' | 'FINGERPRINT';
+  hasActiveMapping: boolean;
+  hikcentralPersonNo: string | null;
+  fingerprintAttendanceEnabled: boolean | null;
+  hasTerminalAssignment: boolean;
+  assignedTerminalProvenance: string | null;
+  hasActiveShiftPattern: boolean;
+  hasActiveOffDayPattern: boolean;
+  isAmbiguous: boolean;
+  missingConfiguration: string[];
+}
+
+/**
+ * Keyed by employee_id for O(1) lookup from the Mapped tab's row list.
+ * Covers every active employee (not only mapped ones), since a MANUAL
+ * employee with no mapping at all is still a valid, complete row here.
+ */
+export async function fetchFingerprintConfigurationByEmployee(): Promise<Map<string, FingerprintConfigurationRow>> {
+  const result = new Map<string, FingerprintConfigurationRow>();
+  const { data, error } = await supabase.rpc('attendance_fingerprint_configuration_report');
+  if (error) throw error;
+  for (const r of (data || []) as Array<{
+    employee_id: string;
+    employee_number: string;
+    full_name: string;
+    company: string | null;
+    workstation: string | null;
+    attendance_method: 'MANUAL' | 'FINGERPRINT';
+    has_active_mapping: boolean;
+    hikcentral_person_no: string | null;
+    fingerprint_attendance_enabled: boolean | null;
+    has_terminal_assignment: boolean;
+    assigned_terminal_provenance: string | null;
+    has_active_shift_pattern: boolean;
+    has_active_off_day_pattern: boolean;
+    is_ambiguous: boolean;
+    missing_configuration: string[] | null;
+  }>) {
+    result.set(r.employee_id, {
+      employeeId: r.employee_id,
+      employeeNumber: r.employee_number,
+      fullName: r.full_name,
+      company: r.company,
+      workstation: r.workstation,
+      attendanceMethod: r.attendance_method,
+      hasActiveMapping: r.has_active_mapping,
+      hikcentralPersonNo: r.hikcentral_person_no,
+      fingerprintAttendanceEnabled: r.fingerprint_attendance_enabled,
+      hasTerminalAssignment: r.has_terminal_assignment,
+      assignedTerminalProvenance: r.assigned_terminal_provenance,
+      hasActiveShiftPattern: r.has_active_shift_pattern,
+      hasActiveOffDayPattern: r.has_active_off_day_pattern,
+      isAmbiguous: r.is_ambiguous,
+      missingConfiguration: r.missing_configuration || [],
+    });
+  }
+  return result;
+}
+
 export interface MappingConfirmationInput {
   hikcentralPersonNo: string;
   employeeId: string;

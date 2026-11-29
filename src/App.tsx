@@ -44,7 +44,6 @@ const RecruitmentPage = safeLazy(() => import("./pages/Recruitment"));
 const AttendancePage = safeLazy(() => import("./pages/Attendance"));
 const HikCentralImportPage = safeLazy(() => import("./pages/HikCentralImport"));
 const HikCentralPersonMappingPage = safeLazy(() => import("./pages/HikCentralPersonMapping"));
-const FingerprintConfigurationReportPage = safeLazy(() => import("./pages/FingerprintConfigurationReport"));
 // Attendance Interface Consolidation: the former standalone "Attendance
 // Preview" and "Attendance Calculation Preview" top-level pages are now
 // tabs INSIDE AttendancePage (src/pages/Attendance.tsx's "Attendance
@@ -80,7 +79,6 @@ const pageComponents: Record<NavKey, React.LazyExoticComponent<React.ComponentTy
   attendance: AttendancePage,
   "hikcentral-import": HikCentralImportPage,
   "hikcentral-mapping": HikCentralPersonMappingPage,
-  "fingerprint-config": FingerprintConfigurationReportPage,
   payroll: PayrollPage,
   payslips: PayslipsPage,
   payments: PaymentsPage,
@@ -99,14 +97,14 @@ const pageComponents: Record<NavKey, React.LazyExoticComponent<React.ComponentTy
 const rolePages: Record<number, NavKey[]> = {
   1: [
     "dashboard", "employees", "recruitment", "attendance", "hikcentral-import",
-    "hikcentral-mapping", "fingerprint-config", "roster",
+    "hikcentral-mapping", "roster",
     "payroll", "payslips", "payments", "terminal-dues", "salary-advances",
     "reports", "settings", "security", "features", "auditlogs",
     "user-manual",
   ],
   2: [
     "dashboard", "employees", "recruitment", "attendance", "hikcentral-import",
-    "hikcentral-mapping", "fingerprint-config",
+    "hikcentral-mapping",
     "payments", "terminal-dues", "salary-advances", "reports", "security",
     "user-manual",
   ],
@@ -130,7 +128,6 @@ const titles: Record<NavKey, { title: string; breadcrumb: string }> = {
   attendance: { title: "Attendance Management", breadcrumb: "Attendance" },
   "hikcentral-import": { title: "HikCentral Attendance Import", breadcrumb: "HikCentral Import" },
   "hikcentral-mapping": { title: "HikCentral Person Mapping", breadcrumb: "Person Mapping" },
-  "fingerprint-config": { title: "Fingerprint Configuration", breadcrumb: "Fingerprint Configuration" },
   roster: { title: "Roster Management", breadcrumb: "Roster" },
   payroll: { title: "Payroll Management", breadcrumb: "Payroll" },
   payslips: { title: "Payslips", breadcrumb: "Payslips" },
