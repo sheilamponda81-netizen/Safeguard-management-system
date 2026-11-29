@@ -25,6 +25,7 @@ export type NavKey =
   | "attendance"
   | "hikcentral-import"
   | "hikcentral-mapping"
+  | "fingerprint-config"
   | "roster"
   | "payroll"
   | "payslips"
@@ -48,6 +49,7 @@ const allNavItems: { id: NavKey; label: string; icon: any }[] = [
   { id: "attendance", label: "Attendance", icon: CalendarCheck },
   { id: "hikcentral-import", label: "HikCentral Import", icon: Fingerprint },
   { id: "hikcentral-mapping", label: "Person Mapping", icon: UserCheck },
+  { id: "fingerprint-config", label: "Fingerprint Configuration", icon: Fingerprint },
   { id: "roster", label: "Roster Management", icon: CalendarClock },
   { id: "payroll", label: "Payroll", icon: Wallet },
   { id: "payslips", label: "Payslips", icon: FileText },
@@ -67,6 +69,7 @@ const roleMenuItems: Record<number, NavKey[]> = {
     "attendance",
     "hikcentral-import",
     "hikcentral-mapping",
+    "fingerprint-config",
     "roster",
     "payroll",
     "payslips",
@@ -87,6 +90,7 @@ const roleMenuItems: Record<number, NavKey[]> = {
     "attendance",
     "hikcentral-import",
     "hikcentral-mapping",
+    "fingerprint-config",
     "payments",
     "terminal-dues",
     "salary-advances",
@@ -142,6 +146,13 @@ export const NAV_PERMISSIONS: Partial<Record<NavKey, PermissionKey[]>> = {
   attendance: [PERMISSIONS.ATTENDANCE_VIEW, PERMISSIONS.ATTENDANCE_MAP_HIKCENTRAL_PERSONS],
   "hikcentral-import": [PERMISSIONS.ATTENDANCE_IMPORT_HIKCENTRAL],
   "hikcentral-mapping": [PERMISSIONS.ATTENDANCE_MAP_HIKCENTRAL_PERSONS],
+  // Reuses the same two permissions as "attendance" above -- the report
+  // RPC's own authorization check (attendance_fingerprint_configuration_
+  // report) accepts role_level<=2, super admin, or attendance.view;
+  // ATTENDANCE_MAP_HIKCENTRAL_PERSONS is included too so whoever
+  // actually manages mappings/terminals can always see the gaps this
+  // report exists to surface, even without attendance.view.
+  "fingerprint-config": [PERMISSIONS.ATTENDANCE_VIEW, PERMISSIONS.ATTENDANCE_MAP_HIKCENTRAL_PERSONS],
   payroll: [PERMISSIONS.PAYROLL_VIEW],
   payslips: [PERMISSIONS.PAYSLIPS_VIEW],
   payments: [PERMISSIONS.PAYMENTS_VIEW],

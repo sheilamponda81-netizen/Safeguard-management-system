@@ -187,19 +187,27 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
     }
   });
 
-  it('a Nov 30 overnight shift resolves correctly once its Dec 1 checkout evidence arrives -- the automatic reconciliation window rolls over a month/year boundary with no special-casing needed', () => {
+  it('an Oct 31 overnight shift resolves correctly once its Nov 1 checkout evidence arrives -- the automatic reconciliation window rolls over a month boundary with no special-casing needed', () => {
+    // Deliberately a month boundary safely in the past relative to real
+    // wall-clock time -- attendance_process_import_batch now refuses a
+    // covers_through in the future (see 20261205000000), and
+    // roster_assign_recurring_pattern refuses an effective_from more
+    // than 35 days before CURRENT_DATE (roster_assert_pattern_backdate_
+    // allowed), so this fixture's dates must be genuinely past AND
+    // within that 35-day window, not merely "next month" relative to
+    // this repo's other 2026-11 fixtures.
     const fixture = createFixture('NIGHT SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-11-01', NULL)`);
-    insertRawEvent(fixture, '2026-11-30T14:05:00Z');
-    insertRawEvent(fixture, '2026-12-01T05:00:00Z');
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-10-26', NULL)`);
+    insertRawEvent(fixture, '2026-10-31T14:05:00Z');
+    insertRawEvent(fixture, '2026-11-01T05:00:00Z');
 
     queryRow(
       `SELECT attendance_process_import_batch('${fixture.batchId}', ARRAY['GATE1'], ` +
-      `'2026-11-30T10:00:00Z'::timestamptz, '2026-12-01T06:30:00Z'::timestamptz, ` +
-      `'2026-12-01'::date, '2026-12-01'::date, NULL, NULL, NULL, false)`
+      `'2026-10-31T10:00:00Z'::timestamptz, '2026-11-01T06:30:00Z'::timestamptz, ` +
+      `'2026-11-01'::date, '2026-11-01'::date, NULL, NULL, NULL, false)`
     );
 
-    const rows = queryRow(`SELECT status, source FROM attendance WHERE employee_id = '${fixture.employeeId}' AND date = '2026-11-30'`);
+    const rows = queryRow(`SELECT status, source FROM attendance WHERE employee_id = '${fixture.employeeId}' AND date = '2026-10-31'`);
     const [status, source] = rows;
     expect(['P', 'L']).toContain(status);
     expect(source).toBe('automatic');
