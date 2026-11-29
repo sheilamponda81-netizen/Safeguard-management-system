@@ -117,6 +117,25 @@ describe.skipIf(!dbAvailable && !dbRequired)('Attendance method + coverage trust
     }
   });
 
+  // DIAGNOSTIC (temporary, round 2 -- for a CI-only failure under
+  // investigation that could not be reproduced locally; dumps the
+  // literal stored function body instead of inferring from a LIKE
+  // check, and whether a migration-tracking table records this
+  // migration as applied, if one exists).
+  it('DIAGNOSTIC: dump the actual stored attendance_resolve_and_calculate body', () => {
+    const body = queryScalar(
+      `SELECT substring(pg_get_functiondef(p.oid), 1, 2500) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = 'attendance_resolve_and_calculate' AND n.nspname = 'public'`
+    );
+    const migrationTrackingTables = queryRows(
+      `SELECT table_schema, table_name FROM information_schema.tables WHERE table_name ILIKE '%migration%'`
+    );
+    const funcCount = queryScalar(`SELECT count(*) FROM pg_proc WHERE proname = 'attendance_resolve_and_calculate'`);
+    expect(
+      body,
+      `DIAGNOSTIC func_count=[${funcCount}] migration_tables=[${JSON.stringify(migrationTrackingTables)}]`
+    ).toContain('__NEVER_MATCHES_FORCING_FAILURE_TO_SHOW_BODY__');
+  });
+
   // ===== Attendance method =====
   it('a brand-new employee defaults to MANUAL, never inferred as needing fingerprint enrolment', () => {
     const fixture = createFixture();
