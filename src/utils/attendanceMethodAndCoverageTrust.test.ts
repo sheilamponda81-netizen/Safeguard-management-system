@@ -531,9 +531,12 @@ describe.skipIf(!dbAvailable && !dbRequired)('Attendance method + coverage trust
     // environment's values instead of just "expected null".
     const diagMethod = queryScalar(`SELECT attendance_method FROM employees WHERE id = '${employeeId}'`);
     const diagCalc = queryRows(`SELECT status, calculation_basis FROM attendance_resolve_and_calculate('${employeeId}'::uuid, '2026-11-18'::date)`);
+    const diagNamespaces = queryScalar(`SELECT string_agg(n.nspname, ',') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = 'attendance_resolve_and_calculate'`);
+    const diagHasManualCheck = queryScalar(`SELECT (pg_get_functiondef(p.oid) LIKE '%HARDENED%') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = 'attendance_resolve_and_calculate' AND n.nspname = 'public'`);
+    const diagSearchPath = queryScalar(`SHOW search_path`);
     expect(
       attendanceRow(employeeId, '2026-11-18').status,
-      `DIAGNOSTIC attendance_method=[${diagMethod}] direct_resolve_and_calculate=[${JSON.stringify(diagCalc)}]`
+      `DIAGNOSTIC attendance_method=[${diagMethod}] direct_resolve_and_calculate=[${JSON.stringify(diagCalc)}] namespaces=[${diagNamespaces}] has_hardened_check=[${diagHasManualCheck}] search_path=[${diagSearchPath}]`
     ).toBeNull();
   });
 
