@@ -48,7 +48,7 @@ function createFixture(site = 'TRUST FIX SITE'): Fixture {
   // Already mapped AND explicitly enabled for fingerprint attendance --
   // see 20261206000000_attendance_method_authoritative_engine_gate.sql.
   exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
-  exec(`SELECT roster_assign_recurring_pattern(ARRAY['${employeeId}']::uuid[], NULL, 'day', '2026-10-25', NULL)`);
+  exec(`SELECT roster_assign_recurring_pattern(ARRAY['${employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
   return { tenantId, callerId, employeeId, personNo };
 }
 

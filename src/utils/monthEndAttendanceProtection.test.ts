@@ -108,7 +108,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
 
   it('fresh automatic evidence for an already-approved-payroll month is refused AND durably flagged for human review -- not silently dropped', () => {
     const fixture = createFixture('PAYROLL SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-10-25', NULL)`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
     exec(`INSERT INTO payroll (tenant_id, employee_id, month, approval_status) VALUES ('${fixture.tenantId}', '${fixture.employeeId}', '2026-11', 'approved')`);
     exec(
       `INSERT INTO fingerprint_coverage_confirmations (tenant_id, confirmed_by, workstations, access_points, covers_from, covers_through, latest_observed_event_at) ` +
@@ -137,7 +137,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
 
   it('attendance_month_end_summary surfaces unresolved Pending records and open reconciliation flags at the period level', () => {
     const fixture = createFixture('SUMMARY SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-10-25', NULL)`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
     exec(`INSERT INTO payroll (tenant_id, employee_id, month, approval_status) VALUES ('${fixture.tenantId}', '${fixture.employeeId}', '2026-11', 'approved')`);
     exec(
       `INSERT INTO fingerprint_coverage_confirmations (tenant_id, confirmed_by, workstations, access_points, covers_from, covers_through, latest_observed_event_at) ` +
@@ -200,7 +200,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
     // within that 35-day window, not merely "next month" relative to
     // this repo's other 2026-11 fixtures.
     const fixture = createFixture('NIGHT SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-10-26', NULL)`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-10-28', NULL)`);
     insertRawEvent(fixture, '2026-10-31T14:05:00Z');
     insertRawEvent(fixture, '2026-11-01T05:00:00Z');
 

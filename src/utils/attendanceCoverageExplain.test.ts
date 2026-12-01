@@ -72,7 +72,7 @@ function assignTerminal(fixture: Fixture, accessPoint: string): void {
   exec(`SELECT set_employee_hikcentral_terminals('${fixture.employeeId}', ARRAY['${accessPoint}'])`);
 }
 
-function assignRecurringDay(fixture: Fixture, shiftType: 'day' | 'night', effectiveFrom = '2026-10-25'): void {
+function assignRecurringDay(fixture: Fixture, shiftType: 'day' | 'night', effectiveFrom = '2026-11-01'): void {
   exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, '${shiftType}', '${effectiveFrom}', NULL)`);
 }
 
@@ -358,7 +358,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('attendance_coverage_explain (real 
     const fixture = createFixture();
     assignTerminal(fixture, 'GATE1');
     assignRecurringDay(fixture, 'day');
-    exec(`INSERT INTO roster_off_day_patterns (tenant_id, employee_id, weekday, effective_from, is_active, assigned_by) VALUES ('${fixture.tenantId}', '${fixture.employeeId}', 1, '2026-10-25', true, '${fixture.callerId}')`); // Monday = 1
+    exec(`INSERT INTO roster_off_day_patterns (tenant_id, employee_id, weekday, effective_from, is_active, assigned_by) VALUES ('${fixture.tenantId}', '${fixture.employeeId}', 1, '2026-11-01', true, '${fixture.callerId}')`); // Monday = 1
 
     // 2026-11-02 is a Monday.
     const offResult = explain(fixture, '2026-11-02');
