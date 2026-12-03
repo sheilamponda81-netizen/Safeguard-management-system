@@ -19,6 +19,8 @@ import { getErrorMessage } from '../utils/errorHandler';
 import { checkEmployeeIdentifierConflicts, formatIdentifierConflictMessage, identifierColumnFromUniqueViolation } from '../utils/employeeConflicts';
 import { validateEmployeeForm, resolveEmployeeFormRegionId, resolveEmployeeUpdateRegionId } from '../utils/employeeFormValidation';
 import { fetchAllPages } from '../utils/employeeBatchFetch';
+import { createRequestGuard } from '../utils/latestRequestGuard';
+import { shouldShowBlockingLoader } from '../utils/pageLoadingDisplay';
 
 interface Employee {
   id: string;
@@ -316,6 +318,19 @@ export function EmployeesPage() {
   // ===== ALL HOOKS AT TOP LEVEL =====
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
+  // PERFORMANCE (Batch A): distinct from `loading` -- true only once the
+  // very first fetchEmployees() has ever completed. Gates whether a fetch
+  // in progress blocks the whole page (first load, no data to show yet) or
+  // is a background refresh that keeps the existing employees/filters/
+  // search box on screen (every refetch after that, e.g. typing in the
+  // Company/Workstation filters). See shouldShowBlockingLoader().
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  // Guards against a slower, superseded fetchEmployees() call resolving
+  // after a newer one and overwriting its results with stale data, and
+  // against it clearing `loading` while the real latest request is still
+  // in flight. See createRequestGuard()'s own header for why resolution
+  // order (not start order) is the thing that actually needs guarding.
+  const requestGuardRef = useRef(createRequestGuard());
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [showAdd, setShowAdd] = useState(false);
@@ -422,6 +437,11 @@ export function EmployeesPage() {
   }, []);
 
   const fetchEmployees = useCallback(async () => {
+    // PERFORMANCE (Batch A): captured before the request starts so this
+    // call's own resolution can be checked against whatever the latest
+    // started request is by the time it comes back -- see
+    // createRequestGuard()'s header.
+    const requestToken = requestGuardRef.current.start();
     setLoading(true);
     try {
       // employees_general: non-sensitive employee read surface (Design B2) --
@@ -465,6 +485,12 @@ export function EmployeesPage() {
         return q.order('full_name').order('id').range(rangeFrom, rangeTo);
       });
 
+      // PERFORMANCE (Batch A): a newer filter/search change already started
+      // another fetchEmployees() call while this one was still in flight --
+      // applying this older response now would overwrite the newer request's
+      // (possibly already-applied) results with stale data. Drop it.
+      if (!requestGuardRef.current.isLatest(requestToken)) return;
+
       const mappedEmployees = allRows.map((emp: EmployeeRow) => ({
         id: emp.id,
         employeeNumber: emp.employee_number,
@@ -505,11 +531,18 @@ export function EmployeesPage() {
         company_id: emp.company_id || null,
       }));
       setEmployees(mappedEmployees);
+      setHasLoadedOnce(true);
     } catch (err) {
+      if (!requestGuardRef.current.isLatest(requestToken)) return;
       console.error('Error fetching employees:', err);
       showNotification('Failed to load employees', 'error');
     } finally {
-      setLoading(false);
+      // Only the latest request may clear `loading` -- an older, superseded
+      // request finishing late must not flip it off while the real latest
+      // fetch is still in flight (see createRequestGuard()).
+      if (requestGuardRef.current.isLatest(requestToken)) {
+        setLoading(false);
+      }
     }
   }, [userProfile, filterRegionId, debouncedFilterCompany, debouncedFilterWorkstation, filterPayPoint]);
 
@@ -1169,8 +1202,30 @@ export function EmployeesPage() {
     }
   }, [fetchEmployees, userLoading, userProfile]);
 
+  // PERFORMANCE (Batch A): a filter/search change can shrink the matching
+  // set out from under whatever page the admin was on, leaving them on a
+  // page past the new last page (or, before this, the pagination showing
+  // stale totals from the old filter while data silently refreshed behind
+  // the old full-page loading screen). Jump back to page 1 whenever a
+  // criterion that changes which employees match actually changes.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, statusFilter, filterRegionId, debouncedFilterCompany, debouncedFilterWorkstation, filterPayPoint]);
+
   // ===== RENDER =====
-  if (userLoading || loading) return <div className="text-center py-8">Loading...</div>;
+  // PERFORMANCE (Batch A): only the very first load (no employees fetched
+  // yet) blocks the page. Every later fetchEmployees() call -- triggered by
+  // typing in Company/Workstation, switching Region/Pay Point, etc. -- is a
+  // background refresh: the filters, search box and table below stay
+  // mounted and interactive, with the small "Updating results..." indicator
+  // near the search bar as the only visible sign a refetch is in flight.
+  // This is the fix for "I must be able to continue typing while results
+  // update in the background" -- previously `loading` alone gated this
+  // return and unmounted the entire page (filters included) on every
+  // refetch, not just the first one.
+  if (userLoading || shouldShowBlockingLoader(loading, hasLoadedOnce)) {
+    return <div className="text-center py-8">Loading...</div>;
+  }
   if (selected) return <EmployeeProfile employee={selected} onBack={() => setSelected(null)} />;
 
   return (
@@ -1290,6 +1345,16 @@ export function EmployeesPage() {
             placeholder="Search by name, ID or position..."
             className="w-full pl-10 pr-3 py-2.5 text-sm border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-[#081C3A]"
           />
+          {/* PERFORMANCE (Batch A): background-refresh indicator -- only
+              shown once the page has already loaded once, i.e. exactly when
+              `loading` no longer blocks the page (see shouldShowBlockingLoader
+              above). Never replaces the search box; just signals a filter
+              change is still fetching. */}
+          {loading && hasLoadedOnce && (
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 text-xs text-slate-400">
+              <Loader2 size={14} className="animate-spin" /> Updating results...
+            </span>
+          )}
         </div>
         <div className="flex gap-2 flex-wrap">
           {[

@@ -190,27 +190,42 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
     }
   });
 
-  it('an Oct 31 overnight shift resolves correctly once its Nov 1 checkout evidence arrives -- the automatic reconciliation window rolls over a month boundary with no special-casing needed', () => {
-    // Deliberately a month boundary safely in the past relative to real
-    // wall-clock time -- attendance_process_import_batch now refuses a
-    // covers_through in the future (see 20261205000000), and
-    // roster_assign_recurring_pattern refuses an effective_from more
-    // than 35 days before CURRENT_DATE (roster_assert_pattern_backdate_
-    // allowed), so this fixture's dates must be genuinely past AND
-    // within that 35-day window, not merely "next month" relative to
-    // this repo's other 2026-11 fixtures.
+  it('an overnight shift on the last day of a month resolves correctly once its next-day checkout evidence arrives -- the automatic reconciliation window rolls over a month boundary with no special-casing needed', () => {
+    // CI-FLAKE FIX (pre-existing, unrelated to Batch A): this used to
+    // hardcode '2026-10-28'/'2026-10-31'/'2026-11-01' literals. Those
+    // dates drift out of validity as real wall-clock time advances --
+    // attendance_process_import_batch refuses a covers_through in the
+    // future (20261205000000), and roster_assign_recurring_pattern
+    // refuses an effective_from more than 35 days before CURRENT_DATE
+    // (roster_assert_pattern_backdate_allowed) -- which is exactly what
+    // broke CI here once "today" moved far enough past Oct 28. Computing
+    // the shift date as the LAST DAY OF THE PREVIOUS CALENDAR MONTH
+    // (relative to whenever this actually runs) keeps the same intent --
+    // a real month-boundary crossing, safely in the past -- without ever
+    // drifting again: it is at most `today`'s day-of-month days before
+    // today (<=31), so effective_from (3 days earlier still) is always
+    // within the 35-day window.
     const fixture = createFixture('NIGHT SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-10-28', NULL)`);
-    insertRawEvent(fixture, '2026-10-31T14:05:00Z');
-    insertRawEvent(fixture, '2026-11-01T05:00:00Z');
+    const fmt = (d: Date) => d.toISOString().slice(0, 10);
+    const now = new Date();
+    const shiftDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)); // last day of previous month
+    const nextDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)); // first day of this month
+    const effectiveFrom = new Date(shiftDate);
+    effectiveFrom.setUTCDate(effectiveFrom.getUTCDate() - 3);
+    const shiftDateStr = fmt(shiftDate);
+    const nextDateStr = fmt(nextDate);
+
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '${fmt(effectiveFrom)}', NULL)`);
+    insertRawEvent(fixture, `${shiftDateStr}T14:05:00Z`);
+    insertRawEvent(fixture, `${nextDateStr}T05:00:00Z`);
 
     queryRow(
       `SELECT attendance_process_import_batch('${fixture.batchId}', ARRAY['GATE1'], ` +
-      `'2026-10-31T10:00:00Z'::timestamptz, '2026-11-01T06:30:00Z'::timestamptz, ` +
-      `'2026-11-01'::date, '2026-11-01'::date, NULL, NULL, NULL, false)`
+      `'${shiftDateStr}T10:00:00Z'::timestamptz, '${nextDateStr}T06:30:00Z'::timestamptz, ` +
+      `'${nextDateStr}'::date, '${nextDateStr}'::date, NULL, NULL, NULL, false)`
     );
 
-    const rows = queryRow(`SELECT status, source FROM attendance WHERE employee_id = '${fixture.employeeId}' AND date = '2026-10-31'`);
+    const rows = queryRow(`SELECT status, source FROM attendance WHERE employee_id = '${fixture.employeeId}' AND date = '${shiftDateStr}'`);
     const [status, source] = rows;
     expect(['P', 'L']).toContain(status);
     expect(source).toBe('automatic');

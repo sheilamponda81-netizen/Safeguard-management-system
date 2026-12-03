@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Search, Download, DollarSign, CheckCircle, XCircle, Clock, Banknote, Smartphone, CreditCard, Edit2, Save, Wallet, RefreshCw, Undo, Repeat, ChevronLeft, ChevronRight, Calendar, Lock } from '../utils/icons';
 
 import { Card, Button, Badge, PageHeader, THead, TBody, TR, TH, TD, Modal } from '../components/ui';
@@ -22,6 +22,9 @@ import { getPayrollRatesStrict } from '../utils/payrollSettings';
 import { calculateLivePayroll, AttendanceCount } from '../utils/payrollCalculations';
 import { resolvePaymentNetPay } from '../utils/paymentNetPay';
 import { getDefaultPageSize } from '../utils/uiSettings';
+import { createRequestGuard } from '../utils/latestRequestGuard';
+import { shouldShowBlockingLoader } from '../utils/pageLoadingDisplay';
+import { paymentsResultsMatchQuery, PaymentsQueryParams } from '../utils/paymentsQueryValidation';
 
 // Shape of each row in the `payments` list -- built in fetchPaymentData below
 // by merging employees, live/approved payroll, and payment_status rows.
@@ -48,6 +51,13 @@ export function PaymentsPage() {
   // ===== ALL HOOKS AT TOP LEVEL =====
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  // PERFORMANCE (Batch A): see the matching state/comment in Employees.tsx --
+  // same non-blocking-refetch architecture, applied here for the same
+  // reason (typing in Company/Workstation/search, switching month/region/
+  // status/pay point, or a mark-as-paid revalidation all used to unmount
+  // this whole page behind "Loading...").
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const requestGuardRef = useRef(createRequestGuard());
   const [search, setSearch] = useState('');
   const [selectedMonth, setSelectedMonth] = useState('');
   const [systemMonth, setSystemMonth] = useState('');
@@ -73,6 +83,16 @@ export function PaymentsPage() {
   // silently fall back to a default/guessed rate.
   const [financialDataUnavailable, setFinancialDataUnavailable] = useState(false);
   const [financialDataUnavailableReason, setFinancialDataUnavailableReason] = useState('');
+  // FINANCIAL SAFETY CORRECTION (reviewed on PR #88): the query parameters
+  // the currently-displayed `payments` array was last SUCCESSFULLY fetched
+  // for. null until the very first successful fetch. Compared against the
+  // live, currently-selected parameters below (resultsMatchCurrentQuery)
+  // so canEdit can never be true while a filter/month/search change has
+  // been made but the matching data hasn't actually arrived yet -- closing
+  // the exact gap the review identified: isCurrentMonth and
+  // financialDataUnavailable alone said nothing about whether the rows on
+  // screen belong to what's currently selected.
+  const [validatedForQuery, setValidatedForQuery] = useState<PaymentsQueryParams | null>(null);
 
   // Debounced so typing in these fields doesn't refetch the whole employees
   // table on every keystroke -- only once input settles for 300ms.
@@ -91,12 +111,57 @@ export function PaymentsPage() {
   // ===== MEMOIZED VALUES =====
   const isCurrentMonth = useMemo(() => selectedMonth === systemMonth, [selectedMonth, systemMonth]);
   const isFutureMonthSelected = useMemo(() => selectedMonth > systemMonth, [selectedMonth, systemMonth]);
-  // Fail-closed (payroll-settings patch): blocks every edit/mark-as-paid
-  // path (updatePaymentStatus, bulkUpdateStatus) through this one flag,
-  // rather than adding the same check separately to each handler --
-  // required because an unestimated employee's displayed net_pay could
-  // otherwise be persisted into payment_status via a stale/defaulted rate.
-  const canEdit = useMemo(() => isCurrentMonth && !financialDataUnavailable, [isCurrentMonth, financialDataUnavailable]);
+
+  // FINANCIAL SAFETY CORRECTION: the exact parameters currently selected,
+  // in the same shape as what fetchPaymentData snapshots into
+  // validatedForQuery on success. Kept as its own memo (not inlined into
+  // canEdit) so both canEdit and the "why is editing blocked" messaging
+  // below can reference the identical comparison.
+  const currentQueryParams: PaymentsQueryParams = useMemo(() => ({
+    month: selectedMonth,
+    filterStatus,
+    filterRegion,
+    filterCompany: debouncedFilterCompany,
+    filterWorkstation: debouncedFilterWorkstation,
+    filterPayPoint,
+    search: debouncedSearch,
+  }), [selectedMonth, filterStatus, filterRegion, debouncedFilterCompany, debouncedFilterWorkstation, filterPayPoint, debouncedSearch]);
+
+  // True only once a fetch has actually SUCCEEDED for exactly today's
+  // month/filter/search selection -- false the instant any of those
+  // change, even though the previous (now-mismatched) results stay
+  // visible on screen per Batch A. This is what stops Mark Paid / bulk
+  // updates / edits from firing against rows that belonged to a
+  // selection the user has since navigated away from.
+  const resultsMatchCurrentQuery = useMemo(
+    () => paymentsResultsMatchQuery(validatedForQuery, currentQueryParams),
+    [validatedForQuery, currentQueryParams]
+  );
+
+  // Fail-closed (payroll-settings patch, extended by the financial-safety
+  // correction above): blocks every edit/mark-as-paid path
+  // (updatePaymentStatus, updatePaymentDetails, bulkUpdateStatus) through
+  // this one flag, rather than adding the same checks separately to each
+  // handler -- required because an unestimated employee's displayed
+  // net_pay could otherwise be persisted into payment_status via a
+  // stale/defaulted rate, OR via rows that simply don't belong to the
+  // month/filters/search currently selected.
+  const canEdit = useMemo(
+    () => isCurrentMonth && !financialDataUnavailable && resultsMatchCurrentQuery,
+    [isCurrentMonth, financialDataUnavailable, resultsMatchCurrentQuery]
+  );
+
+  // Single source of truth for every "why can't I edit" message (the 3
+  // mutation handlers' early-return notification, and the View Only
+  // banner) -- checked in the same priority order as canEdit's own
+  // conditions so the reason shown always matches the reason it's
+  // actually blocked.
+  const editBlockedReason = useMemo(() => {
+    if (!isCurrentMonth) return 'Payments can only be edited for the current month.';
+    if (financialDataUnavailable) return 'Payroll rate settings are unavailable. Retry loading the page before editing payments.';
+    if (!resultsMatchCurrentQuery) return 'Results have not finished validating for your current month/filter/search selection. Please wait for the refresh to complete (or retry) before editing.';
+    return '';
+  }, [isCurrentMonth, financialDataUnavailable, resultsMatchCurrentQuery]);
   const isSuperAdmin = useMemo(() => userProfile?.is_super_admin, [userProfile]);
   const userRegion = useMemo(() => userProfile?.regions, [userProfile]);
 
@@ -146,6 +211,20 @@ export function PaymentsPage() {
 
   // ===== FETCH PAYMENT DATA =====
   const fetchPaymentData = useCallback(async () => {
+    const requestToken = requestGuardRef.current.start();
+    // Captured from the same closure values fetchPaymentData's own
+    // dependency array already tracks, so this is exactly the query this
+    // particular call is actually going to run -- committed to
+    // validatedForQuery only on success, only if still latest, below.
+    const requestParams: PaymentsQueryParams = {
+      month: selectedMonth,
+      filterStatus,
+      filterRegion,
+      filterCompany: debouncedFilterCompany,
+      filterWorkstation: debouncedFilterWorkstation,
+      filterPayPoint,
+      search: debouncedSearch,
+    };
     setLoading(true);
     setFinancialDataUnavailable(false);
     try {
@@ -211,7 +290,14 @@ export function PaymentsPage() {
       // unconfigured or stale rate.
       const payrollRatesResult = await getPayrollRatesStrict();
       if (payrollRatesResult.status === 'unavailable') {
-        setFinancialDataUnavailableReason(payrollRatesResult.reason);
+        // FINANCIAL SAFETY CORRECTION: guarded the same way every other
+        // state-setting call in this function is -- a superseded request
+        // reaching this point late must not overwrite the reason text a
+        // newer, still-in-flight or already-resolved request is
+        // responsible for.
+        if (requestGuardRef.current.isLatest(requestToken)) {
+          setFinancialDataUnavailableReason(payrollRatesResult.reason);
+        }
         throw new Error(payrollRatesResult.reason);
       }
       const payrollRates = payrollRatesResult.rates;
@@ -276,10 +362,17 @@ export function PaymentsPage() {
       });
 
       const uniqueCompanies = [...new Set(employeesWithPay.map(e => e.company).filter(Boolean))];
-      setCompanies(uniqueCompanies);
-
       const uniqueWorkstations = [...new Set(employeesWithPay.map(e => e.workstation).filter(Boolean))];
-      setWorkstations(uniqueWorkstations);
+      // FINANCIAL SAFETY CORRECTION: these two were previously set
+      // unconditionally, ahead of the staleness check further down -- a
+      // superseded request's filter-dropdown options could momentarily
+      // overwrite a newer, already-applied request's options. Not a
+      // mutation-safety issue on its own, but the same class of bug the
+      // review asked to rule out everywhere in this function.
+      if (requestGuardRef.current.isLatest(requestToken)) {
+        setCompanies(uniqueCompanies);
+        setWorkstations(uniqueWorkstations);
+      }
 
       const monthParam = `${selectedMonth}-01`;
       const { data: paymentData, error: payError } = await supabase
@@ -336,8 +429,21 @@ export function PaymentsPage() {
         );
       }
 
+      // PERFORMANCE (Batch A): a newer filter/search/month change already
+      // started another fetchPaymentData() call while this one was still
+      // in flight -- applying this older response now would overwrite the
+      // newer request's (possibly already-applied) results with stale
+      // financial data. Drop it. See latestRequestGuard.ts.
+      if (!requestGuardRef.current.isLatest(requestToken)) return;
       setPayments(filtered);
+      // FINANCIAL SAFETY CORRECTION: committed together with setPayments,
+      // under the same staleness guard, so the moment `payments` reflects
+      // new data, `validatedForQuery` always reflects the matching
+      // params too -- see paymentsQueryValidation.ts and canEdit above.
+      setValidatedForQuery(requestParams);
+      setHasLoadedOnce(true);
     } catch (err) {
+      if (!requestGuardRef.current.isLatest(requestToken)) return;
       console.error('Error:', err);
       // Fail-closed (payroll-settings patch): previously silent -- the
       // page would keep showing whatever was already on screen with no
@@ -347,7 +453,11 @@ export function PaymentsPage() {
       // and editing/marking-paid is blocked while this is true.
       setFinancialDataUnavailable(true);
     } finally {
-      setLoading(false);
+      // Only the latest request may clear `loading` -- see the matching
+      // comment in Employees.tsx's fetchEmployees().
+      if (requestGuardRef.current.isLatest(requestToken)) {
+        setLoading(false);
+      }
     }
   }, [userProfile, selectedMonth, filterStatus, filterRegion, debouncedFilterCompany, debouncedFilterWorkstation, filterPayPoint, debouncedSearch]);
 
@@ -408,12 +518,12 @@ export function PaymentsPage() {
   // ===== UPDATE PAYMENT STATUS =====
   const updatePaymentStatus = useCallback(async (employeeId: string, newStatus: string) => {
     if (!canEdit) {
-      showNotification(
-        financialDataUnavailable
-          ? 'Payroll rate settings are unavailable. Retry loading the page before editing payments.'
-          : 'Payments can only be edited for the current month.',
-        'error'
-      );
+      // FINANCIAL SAFETY CORRECTION: editBlockedReason checks the exact
+      // same conditions canEdit does, in the same priority order, so the
+      // reason shown always matches why this was actually blocked --
+      // including the new case where the month/filters are fine but the
+      // displayed results don't match them yet.
+      showNotification(editBlockedReason || 'Payments cannot be edited right now.', 'error');
       return;
     }
 
@@ -492,17 +602,17 @@ export function PaymentsPage() {
       console.error('Error updating status:', err);
       showNotification('Failed to update status', 'error');
     }
-  }, [canEdit, financialDataUnavailable, paymentsByEmployee, selectedMonth, userProfile, fetchPaymentData]);
+  }, [canEdit, editBlockedReason, paymentsByEmployee, selectedMonth, userProfile, fetchPaymentData]);
 
   // ===== UPDATE PAYMENT DETAILS =====
   const updatePaymentDetails = useCallback(async (payment: PaymentRecord) => {
     if (!canEdit) {
-      showNotification(
-        financialDataUnavailable
-          ? 'Payroll rate settings are unavailable. Retry loading the page before editing payments.'
-          : 'Payments can only be edited for the current month.',
-        'error'
-      );
+      // FINANCIAL SAFETY CORRECTION: editBlockedReason checks the exact
+      // same conditions canEdit does, in the same priority order, so the
+      // reason shown always matches why this was actually blocked --
+      // including the new case where the month/filters are fine but the
+      // displayed results don't match them yet.
+      showNotification(editBlockedReason || 'Payments cannot be edited right now.', 'error');
       return;
     }
 
@@ -566,17 +676,17 @@ export function PaymentsPage() {
       console.error('Error updating:', err);
       showNotification('Failed to update payment details', 'error');
     }
-  }, [canEdit, financialDataUnavailable, paymentsByEmployee, selectedMonth, userProfile, fetchPaymentData]);
+  }, [canEdit, editBlockedReason, paymentsByEmployee, selectedMonth, userProfile, fetchPaymentData]);
 
   // ===== BULK UPDATE STATUS =====
   const bulkUpdateStatus = useCallback(async (newStatus: string) => {
     if (!canEdit) {
-      showNotification(
-        financialDataUnavailable
-          ? 'Payroll rate settings are unavailable. Retry loading the page before editing payments.'
-          : 'Payments can only be edited for the current month.',
-        'error'
-      );
+      // FINANCIAL SAFETY CORRECTION: editBlockedReason checks the exact
+      // same conditions canEdit does, in the same priority order, so the
+      // reason shown always matches why this was actually blocked --
+      // including the new case where the month/filters are fine but the
+      // displayed results don't match them yet.
+      showNotification(editBlockedReason || 'Payments cannot be edited right now.', 'error');
       return;
     }
 
@@ -649,7 +759,7 @@ export function PaymentsPage() {
     setSelectedEmployees([]);
     fetchPaymentData();
     setProcessingBulk(false);
-  }, [canEdit, financialDataUnavailable, selectedEmployees, paymentsByEmployee, selectedMonth, userProfile, fetchPaymentData]);
+  }, [canEdit, editBlockedReason, selectedEmployees, paymentsByEmployee, selectedMonth, userProfile, fetchPaymentData]);
 
   // ===== EXPORT PAYMENTS =====
   const exportPayments = useCallback(() => {
@@ -754,7 +864,12 @@ export function PaymentsPage() {
   }, []);
 
   // ===== RENDER =====
-  if (loading) {
+  // PERFORMANCE (Batch A): only the very first load blocks the page now --
+  // see the matching comment on Employees.tsx's render gate. Every later
+  // fetchPaymentData() (search/filter/month change, or a mark-as-paid
+  // revalidation) is a background refresh; the page stays mounted with a
+  // small inline indicator instead of unmounting to a full-page spinner.
+  if (shouldShowBlockingLoader(loading, hasLoadedOnce)) {
     return <div className="flex justify-center py-12"><div className="w-8 h-8 border-4 border-[#D4A017] border-t-transparent rounded-full animate-spin"></div></div>;
   }
 
@@ -896,6 +1011,15 @@ export function PaymentsPage() {
               placeholder="Search by name, employee #..."
               className="w-full pl-10 pr-3 py-2 text-sm border border-slate-200 rounded-lg"
             />
+            {/* PERFORMANCE (Batch A): see the matching indicator in
+                Employees.tsx -- only shown once the page has already
+                loaded once, i.e. exactly when `loading` no longer blocks
+                the page (shouldShowBlockingLoader above). */}
+            {loading && hasLoadedOnce && (
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 text-xs text-slate-400">
+                <RefreshCw size={14} className="animate-spin" /> Updating...
+              </span>
+            )}
           </div>
           <select
             id="filterStatus"
@@ -995,8 +1119,25 @@ export function PaymentsPage() {
           <div className="flex items-center gap-2">
             <Lock size={16} className="text-amber-600" />
             <p className="text-sm text-amber-700">
-              <strong>View Only Mode:</strong> Payments can only be edited for the current month ({getMonthLabel(systemMonth)}).
+              {isCurrentMonth ? (
+                // FINANCIAL SAFETY CORRECTION: distinct from the month
+                // case below -- this is the current month, but the rows
+                // on screen are from a previous month/filter/search
+                // selection (a background refresh is in flight, or the
+                // last one for this selection failed). They stay visible
+                // for reference, per the review's requirement #4, but are
+                // explicitly marked stale here and blocked from editing
+                // by canEdit (resultsMatchCurrentQuery) above.
+                <><strong>Results not yet confirmed for this selection:</strong> {editBlockedReason}</>
+              ) : (
+                <><strong>View Only Mode:</strong> Payments can only be edited for the current month ({getMonthLabel(systemMonth)}).</>
+              )}
             </p>
+            {isCurrentMonth && (
+              <button onClick={() => fetchPaymentData()} className="text-sm font-medium text-amber-800 hover:underline shrink-0">
+                Retry
+              </button>
+            )}
           </div>
         </Card>
       )}
