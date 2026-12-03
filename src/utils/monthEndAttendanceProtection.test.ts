@@ -78,6 +78,9 @@ function createFixture(site: string): Fixture {
   exec(`INSERT INTO employees (id, tenant_id, employee_number, full_name, status, is_deleted, workstation) VALUES ('${employeeId}', '${tenantId}', 'E-${employeeId.slice(0, 8)}', 'Integration Test Employee', 'Active', false, '${site}')`);
   exec(`SELECT set_employee_hikcentral_terminals('${employeeId}', ARRAY['GATE1'])`);
   exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+  // Already mapped AND explicitly enabled for fingerprint attendance --
+  // see 20261206000000_attendance_method_authoritative_engine_gate.sql.
+  exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
   exec(`INSERT INTO hikcentral_import_batches (id, tenant_id, filename, status, imported_by) VALUES ('${batchId}', '${tenantId}', 'integration-test.xlsx', 'completed', '${callerId}')`);
 
   return { tenantId, callerId, employeeId, personNo, batchId };
@@ -105,7 +108,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
 
   it('fresh automatic evidence for an already-approved-payroll month is refused AND durably flagged for human review -- not silently dropped', () => {
     const fixture = createFixture('PAYROLL SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-10-25', NULL)`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
     exec(`INSERT INTO payroll (tenant_id, employee_id, month, approval_status) VALUES ('${fixture.tenantId}', '${fixture.employeeId}', '2026-11', 'approved')`);
     exec(
       `INSERT INTO fingerprint_coverage_confirmations (tenant_id, confirmed_by, workstations, access_points, covers_from, covers_through, latest_observed_event_at) ` +
@@ -134,7 +137,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
 
   it('attendance_month_end_summary surfaces unresolved Pending records and open reconciliation flags at the period level', () => {
     const fixture = createFixture('SUMMARY SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-10-25', NULL)`);
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'day', '2026-11-01', NULL)`);
     exec(`INSERT INTO payroll (tenant_id, employee_id, month, approval_status) VALUES ('${fixture.tenantId}', '${fixture.employeeId}', '2026-11', 'approved')`);
     exec(
       `INSERT INTO fingerprint_coverage_confirmations (tenant_id, confirmed_by, workstations, access_points, covers_from, covers_through, latest_observed_event_at) ` +
@@ -187,19 +190,27 @@ describe.skipIf(!dbAvailable && !dbRequired)('Month-end attendance protection (r
     }
   });
 
-  it('a Nov 30 overnight shift resolves correctly once its Dec 1 checkout evidence arrives -- the automatic reconciliation window rolls over a month/year boundary with no special-casing needed', () => {
+  it('an Oct 31 overnight shift resolves correctly once its Nov 1 checkout evidence arrives -- the automatic reconciliation window rolls over a month boundary with no special-casing needed', () => {
+    // Deliberately a month boundary safely in the past relative to real
+    // wall-clock time -- attendance_process_import_batch now refuses a
+    // covers_through in the future (see 20261205000000), and
+    // roster_assign_recurring_pattern refuses an effective_from more
+    // than 35 days before CURRENT_DATE (roster_assert_pattern_backdate_
+    // allowed), so this fixture's dates must be genuinely past AND
+    // within that 35-day window, not merely "next month" relative to
+    // this repo's other 2026-11 fixtures.
     const fixture = createFixture('NIGHT SITE');
-    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-11-01', NULL)`);
-    insertRawEvent(fixture, '2026-11-30T14:05:00Z');
-    insertRawEvent(fixture, '2026-12-01T05:00:00Z');
+    exec(`SELECT roster_assign_recurring_pattern(ARRAY['${fixture.employeeId}']::uuid[], NULL, 'night', '2026-10-28', NULL)`);
+    insertRawEvent(fixture, '2026-10-31T14:05:00Z');
+    insertRawEvent(fixture, '2026-11-01T05:00:00Z');
 
     queryRow(
       `SELECT attendance_process_import_batch('${fixture.batchId}', ARRAY['GATE1'], ` +
-      `'2026-11-30T10:00:00Z'::timestamptz, '2026-12-01T06:30:00Z'::timestamptz, ` +
-      `'2026-12-01'::date, '2026-12-01'::date, NULL, NULL, NULL, false)`
+      `'2026-10-31T10:00:00Z'::timestamptz, '2026-11-01T06:30:00Z'::timestamptz, ` +
+      `'2026-11-01'::date, '2026-11-01'::date, NULL, NULL, NULL, false)`
     );
 
-    const rows = queryRow(`SELECT status, source FROM attendance WHERE employee_id = '${fixture.employeeId}' AND date = '2026-11-30'`);
+    const rows = queryRow(`SELECT status, source FROM attendance WHERE employee_id = '${fixture.employeeId}' AND date = '2026-10-31'`);
     const [status, source] = rows;
     expect(['P', 'L']).toContain(status);
     expect(source).toBe('automatic');

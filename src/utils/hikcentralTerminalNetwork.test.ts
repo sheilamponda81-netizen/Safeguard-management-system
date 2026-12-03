@@ -82,6 +82,7 @@ function createFixture(site: string): Fixture {
   exec(`SELECT set_caller('${callerId}')`);
   exec(`INSERT INTO employees (id, tenant_id, employee_number, full_name, status, is_deleted, workstation) VALUES ('${employeeId}', '${tenantId}', 'E-${employeeId.slice(0, 8)}', 'Network Test Employee', 'Active', false, '${site}')`);
   exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+  exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
   exec(`INSERT INTO hikcentral_import_batches (id, tenant_id, filename, status, imported_by) VALUES ('${batchId}', '${tenantId}', 'network-test.xlsx', 'completed', '${callerId}')`);
 
   return { tenantId, callerId, employeeId, personNo, batchId, site };
@@ -93,6 +94,7 @@ function addEmployeeAtSite(fixture: Fixture, site: string): { employeeId: string
   const personNo = `P${randomUUID().slice(0, 8)}`;
   exec(`INSERT INTO employees (id, tenant_id, employee_number, full_name, status, is_deleted, workstation) VALUES ('${employeeId}', '${fixture.tenantId}', 'E-${employeeId.slice(0, 8)}', 'Second Network Test Employee', 'Active', false, '${site}')`);
   exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${fixture.tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+  exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
   return { employeeId, personNo };
 }
 

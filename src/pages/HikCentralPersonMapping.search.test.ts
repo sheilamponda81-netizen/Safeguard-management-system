@@ -92,9 +92,9 @@ describe('Stage C Step 11F: Person Mapping search', () => {
     expect(source).toMatch(/const handleConfirmSelectedStrongReview = useCallback/);
   });
 
-  it('preserves the terminal-assignment and Change actions on the Mapped tab untouched', () => {
-    expect(source).toMatch(/onClick=\{\(\) => openTerminalModal\(i\)\}/);
-    expect(source).toMatch(/onClick=\{\(\) => \{ setPickerFor\(i\.profile\); setPickerIsRemap\(true\); setPickerQuery\(''\); \}\}/);
+  it('preserves the terminal-assignment and Change actions on the Mapped tab -- moved into the per-employee details panel (instruction #3), never removed', () => {
+    expect(source).toMatch(/onOverrideTerminal=\{\(\) => openTerminalModal\(i\)\}/);
+    expect(source).toMatch(/onChangeMapping=\{\(\) => \{ setPickerFor\(i\.profile\); setPickerIsRemap\(true\); setPickerQuery\(''\); \}\}/);
     expect(source).toMatch(/const handleSaveTerminals = useCallback/);
   });
 });

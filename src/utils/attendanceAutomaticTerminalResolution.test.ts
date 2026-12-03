@@ -76,6 +76,7 @@ function createFixture(site: string): Fixture {
   exec(`SELECT set_caller('${callerId}')`);
   exec(`INSERT INTO employees (id, tenant_id, employee_number, full_name, status, is_deleted, workstation) VALUES ('${employeeId}', '${tenantId}', 'E-${employeeId.slice(0, 8)}', 'Integration Test Employee', 'Active', false, '${site}')`);
   exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+  exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
   exec(`INSERT INTO hikcentral_import_batches (id, tenant_id, filename, status, imported_by) VALUES ('${batchId}', '${tenantId}', 'integration-test.xlsx', 'completed', '${callerId}')`);
 
   return { tenantId, callerId, employeeId, personNo, batchId, site };
@@ -819,6 +820,7 @@ describe.skipIf(!dbAvailable && !dbRequired)('Automatic fingerprint terminal res
         const personNo = `P${randomUUID().slice(0, 8)}`;
         exec(`INSERT INTO employees (id, tenant_id, employee_number, full_name, status, is_deleted, workstation) VALUES ('${employeeId}', '${tenantId}', 'E-${employeeId.slice(0, 8)}', 'Rehearsal Employee', 'Active', false, '${site}')`);
         exec(`INSERT INTO hikcentral_person_mappings (tenant_id, hikcentral_person_no, employee_id, match_method, is_active) VALUES ('${tenantId}', '${personNo}', '${employeeId}', 'manual', true)`);
+        exec(`UPDATE employees SET attendance_method = 'FINGERPRINT' WHERE id = '${employeeId}'`);
         if (withPayroll) {
           exec(`INSERT INTO payroll (tenant_id, employee_id, month, approval_status) VALUES ('${tenantId}', '${employeeId}', '2026-11', 'approved')`);
         }
