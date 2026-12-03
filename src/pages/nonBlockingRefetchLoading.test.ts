@@ -95,6 +95,20 @@ describe('Payments.tsx no longer unmounts the page on every refetch', () => {
     expect(paymentsSource).toMatch(/\{loading && hasLoadedOnce && \(/);
   });
 
+  it('Employees: pagination and results stay consistent during overlapping searches -- totalPages and currentItems are derived from the SAME `filtered` memo as `employees`, with no separate/duplicate derivation path that could disagree', () => {
+    // `filtered` is computed once, from `employees` (only ever updated by
+    // the guarded setEmployees above -- i.e. only ever the latest
+    // resolved fetch's rows) plus `search`/`statusFilter`. totalPages and
+    // currentItems both read `filtered`, never `employees` directly --
+    // so there is no way for one to reflect an overlapping search's
+    // results while the other still reflects an older one.
+    const filteredMemoMatch = employeesSource.match(/const filtered = useMemo\(\(\) => \{[\s\S]*?\n {2}\}, \[([^\]]+)\]\);/);
+    expect(filteredMemoMatch).not.toBeNull();
+    const totalPagesMatch = employeesSource.match(/const totalPages = useMemo\(\(\) => Math\.ceil\(filtered\.length \/ itemsPerPage\), \[filtered, itemsPerPage\]\);/);
+    expect(totalPagesMatch).not.toBeNull();
+    expect(employeesSource).toMatch(/const currentItems = useMemo\(\(\) => \{\s*\n\s*const startIndex = \(currentPage - 1\) \* itemsPerPage;\s*\n\s*const endIndex = Math\.min\(startIndex \+ itemsPerPage, filtered\.length\);\s*\n\s*return filtered\.slice\(startIndex, endIndex\);\s*\n\s*\}, \[filtered, currentPage, itemsPerPage\]\);/);
+  });
+
   it('still resets to page 1 on every search/filter criterion (pre-existing, unchanged) and revalidates fully after a mark-as-paid mutation', () => {
     expect(paymentsSource).toMatch(
       /useEffect\(\(\) => \{\s*\n\s*setPaymentsPage\(1\);\s*\n\s*\}, \[search, filterStatus, filterRegion, filterCompany, filterWorkstation, filterPayPoint\]\);/
