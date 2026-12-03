@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Search, Download, DollarSign, CheckCircle, XCircle, Clock, Banknote, Smartphone, CreditCard, Edit2, Save, Wallet, RefreshCw, Undo, Repeat, ChevronLeft, ChevronRight, Calendar, Lock } from '../utils/icons';
 
 import { Card, Button, Badge, PageHeader, THead, TBody, TR, TH, TD, Modal } from '../components/ui';
@@ -22,6 +22,8 @@ import { getPayrollRatesStrict } from '../utils/payrollSettings';
 import { calculateLivePayroll, AttendanceCount } from '../utils/payrollCalculations';
 import { resolvePaymentNetPay } from '../utils/paymentNetPay';
 import { getDefaultPageSize } from '../utils/uiSettings';
+import { createRequestGuard } from '../utils/latestRequestGuard';
+import { shouldShowBlockingLoader } from '../utils/pageLoadingDisplay';
 
 // Shape of each row in the `payments` list -- built in fetchPaymentData below
 // by merging employees, live/approved payroll, and payment_status rows.
@@ -48,6 +50,13 @@ export function PaymentsPage() {
   // ===== ALL HOOKS AT TOP LEVEL =====
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  // PERFORMANCE (Batch A): see the matching state/comment in Employees.tsx --
+  // same non-blocking-refetch architecture, applied here for the same
+  // reason (typing in Company/Workstation/search, switching month/region/
+  // status/pay point, or a mark-as-paid revalidation all used to unmount
+  // this whole page behind "Loading...").
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const requestGuardRef = useRef(createRequestGuard());
   const [search, setSearch] = useState('');
   const [selectedMonth, setSelectedMonth] = useState('');
   const [systemMonth, setSystemMonth] = useState('');
@@ -146,6 +155,7 @@ export function PaymentsPage() {
 
   // ===== FETCH PAYMENT DATA =====
   const fetchPaymentData = useCallback(async () => {
+    const requestToken = requestGuardRef.current.start();
     setLoading(true);
     setFinancialDataUnavailable(false);
     try {
@@ -336,8 +346,16 @@ export function PaymentsPage() {
         );
       }
 
+      // PERFORMANCE (Batch A): a newer filter/search/month change already
+      // started another fetchPaymentData() call while this one was still
+      // in flight -- applying this older response now would overwrite the
+      // newer request's (possibly already-applied) results with stale
+      // financial data. Drop it. See latestRequestGuard.ts.
+      if (!requestGuardRef.current.isLatest(requestToken)) return;
       setPayments(filtered);
+      setHasLoadedOnce(true);
     } catch (err) {
+      if (!requestGuardRef.current.isLatest(requestToken)) return;
       console.error('Error:', err);
       // Fail-closed (payroll-settings patch): previously silent -- the
       // page would keep showing whatever was already on screen with no
@@ -347,7 +365,11 @@ export function PaymentsPage() {
       // and editing/marking-paid is blocked while this is true.
       setFinancialDataUnavailable(true);
     } finally {
-      setLoading(false);
+      // Only the latest request may clear `loading` -- see the matching
+      // comment in Employees.tsx's fetchEmployees().
+      if (requestGuardRef.current.isLatest(requestToken)) {
+        setLoading(false);
+      }
     }
   }, [userProfile, selectedMonth, filterStatus, filterRegion, debouncedFilterCompany, debouncedFilterWorkstation, filterPayPoint, debouncedSearch]);
 
@@ -754,7 +776,12 @@ export function PaymentsPage() {
   }, []);
 
   // ===== RENDER =====
-  if (loading) {
+  // PERFORMANCE (Batch A): only the very first load blocks the page now --
+  // see the matching comment on Employees.tsx's render gate. Every later
+  // fetchPaymentData() (search/filter/month change, or a mark-as-paid
+  // revalidation) is a background refresh; the page stays mounted with a
+  // small inline indicator instead of unmounting to a full-page spinner.
+  if (shouldShowBlockingLoader(loading, hasLoadedOnce)) {
     return <div className="flex justify-center py-12"><div className="w-8 h-8 border-4 border-[#D4A017] border-t-transparent rounded-full animate-spin"></div></div>;
   }
 
@@ -896,6 +923,15 @@ export function PaymentsPage() {
               placeholder="Search by name, employee #..."
               className="w-full pl-10 pr-3 py-2 text-sm border border-slate-200 rounded-lg"
             />
+            {/* PERFORMANCE (Batch A): see the matching indicator in
+                Employees.tsx -- only shown once the page has already
+                loaded once, i.e. exactly when `loading` no longer blocks
+                the page (shouldShowBlockingLoader above). */}
+            {loading && hasLoadedOnce && (
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1 text-xs text-slate-400">
+                <RefreshCw size={14} className="animate-spin" /> Updating...
+              </span>
+            )}
           </div>
           <select
             id="filterStatus"
